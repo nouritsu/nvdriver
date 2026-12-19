@@ -163,16 +163,29 @@
     lib.concatLists (lib.filter (names: lib.length names > 1)
       (lib.attrValues (lib.groupBy paramName (lib.attrNames (cfg.moduleParams.nvidia or {})))));
   # The stock driver's device-file parameters, which nvidia-modprobe applies to the stock nodes
-  # NixOS creates. nvidia_rs ignores them and creates its nodes 0666 root:root, so they become a
-  # udev rule for those nodes, which the stock paths follow: a bind mount is the node itself, and
-  # bind_dev_nodes.sh gives the major-195 nodes it creates the node's mode and owner. With
-  # compat_chardev_major=1, nvidia_rs creates the major-195 nodes itself, and the rule names them.
+  # NixOS creates. nvidia_rs takes them too, but only for the mode it creates its nodes with (0600
+  # while an owner or group is set), so they also become a udev rule for those nodes, which the
+  # stock paths follow: a bind mount is the node itself, and bind_dev_nodes.sh gives the major-195
+  # nodes it creates the node's mode and owner. With compat_chardev_major=1, nvidia_rs creates the
+  # major-195 nodes itself, and the rule names them.
   stockParams = lib.mapAttrs' (name: lib.nameValuePair (paramName name)) (cfg.moduleParams.nvidia or {});
+  # the value the kernel reads: nixpkgs writes "name=value" as is, and the kernel drops one pair of
+  # double quotes around the value
+  stockValue = name: let
+    v = stockParams.${name};
+    quoted =
+      if lib.isString v
+      then builtins.match "\"([^\"]*)\"" v
+      else null;
+  in
+    if quoted != null
+    then lib.head quoted
+    else toString v;
   # read as the stock module reads it (kstrtouint, base 0): one optional "+", then 0x... hex,
   # 0... octal, else decimal, of at most 32 bits
   cUInt = name: let
     v = stockParams.${name};
-    s = lib.removePrefix "+" (lib.toLower (toString v));
+    s = lib.removePrefix "+" (lib.toLower (stockValue name));
     n =
       if lib.isInt v
       then v
@@ -192,17 +205,20 @@
   # leaves the device files as they are. The rule is then left out, and the nodes keep nvidia_rs's
   # 0666 root:root or what the host's own rules set.
   modifyDeviceFiles = !(stockParams ? NVreg_ModifyDeviceFiles) || cUInt "NVreg_ModifyDeviceFiles" != 0;
-  # the udev assignments for the parameters that are set and applied, "" for none
-  deviceFileRules = lib.concatStringsSep ", " (lib.mapAttrsToList (key: name: let
-    n = cUInt name;
-  in
-    if key == "MODE"
-    then "MODE=\"0${lib.concatMapStrings toString (lib.toBaseDigits 8 n)}\""
-    else "${key}=\"${toString n}\"") (lib.filterAttrs (_: name: modifyDeviceFiles && stockParams ? ${name}) {
+  # the parameters that are set and applied, by their udev key
+  deviceFileParams = lib.filterAttrs (_: name: modifyDeviceFiles && stockParams ? ${name}) {
     OWNER = "NVreg_DeviceFileUID";
     GROUP = "NVreg_DeviceFileGID";
     MODE = "NVreg_DeviceFileMode";
-  }));
+  };
+  # their udev assignments, "" for none
+  deviceFileRules = lib.concatStringsSep ", " (lib.mapAttrsToList (key: name: let
+      n = cUInt name;
+    in
+      if key == "MODE"
+      then "MODE=\"0${lib.concatMapStrings toString (lib.toBaseDigits 8 n)}\""
+      else "${key}=\"${toString n}\"")
+    deviceFileParams);
   # nixpkgs writes moduleParams.nvidia as "options nvidia" lines too, so only values it lacks count
   untranslatedDeviceFileParams = let
     permission = builtins.match "(NVreg_ModifyDeviceFiles|NVreg_DeviceFile(UID|GID|Mode))=(.*)";
@@ -233,8 +249,9 @@
   in
     lib.filter (p: let
       m = permission p;
+      name = lib.elemAt m 0;
     in
-      m != null && toString (stockParams.${lib.elemAt m 0} or "") != lib.elemAt m 2) (modprobe ++ cmdline);
+      m != null && !(stockParams ? ${name} && stockValue name == lib.elemAt m 2)) (modprobe ++ cmdline);
 
   # the modules nixpkgs' NVIDIA open/mod packages ship and nvdriver's replace; modprobe treats
   # - and _ alike, so both spellings
@@ -272,10 +289,11 @@ in {
     description = ''
       Parameters for nvidia_rs (README, "Install & Useful Module Options"), on top of the defaults
       set when hardware.nvidia.package is an nvdriver package: pci_target = "*",
-      runtime_engines = 1, uvm_sysfs_compat = 1, and gsp_abi / ga10x_gsp / driver_version matching
-      the userspace. The stock hardware.nvidia.moduleParams only accepts NVIDIA's module names, and
-      modprobe applies `options nvidia ...` only when the module is loaded under that alias, so these
-      go here.
+      runtime_engines = 1, uvm_sysfs_compat = 1, gsp_abi / ga10x_gsp / driver_version matching
+      the userspace, and the NVreg_DeviceFile{UID,GID,Mode} values hardware.nvidia.moduleParams.nvidia
+      sets and applies. The stock hardware.nvidia.moduleParams only accepts NVIDIA's module names,
+      and modprobe applies `options nvidia ...` only when the module is loaded under that alias, so
+      these go here.
     '';
   };
 
@@ -305,20 +323,23 @@ in {
       }
     ];
 
-    hardware.nvdriver.moduleParams = lib.mapAttrs (_: lib.mkDefault) {
-      # every NVIDIA display-class device; a BDF list ("0000:01:00.0,...") leaves the rest alone
-      pci_target = "*";
-      # boot the engines at first open and keep them for RM API / UVM clients (README Quick Start).
-      # It also has nvidia_rs claim major 195 and present /sys/module/nvidia
-      runtime_engines = true;
-      # /sys/module/nvidia_uvm too: CUDA checks its initstate before it opens /dev/nvidia-uvm, and
-      # its fallback, the setuid nvidia-modprobe, is not on NixOS (install.sh's standalone default, #967)
-      uvm_sysfs_compat = true;
-      gsp_abi = nv.gspAbi;
-      # the GSP-RM boot path on Turing..Blackwell: ga10x*.rs (580.178.04 only) or gsp_bringup's
-      ga10x_gsp = nv.ga10xGsp;
-      driver_version = nv.driverVersion;
-    };
+    hardware.nvdriver.moduleParams =
+      lib.mapAttrs (_: lib.mkDefault) {
+        # every NVIDIA display-class device; a BDF list ("0000:01:00.0,...") leaves the rest alone
+        pci_target = "*";
+        # boot the engines at first open and keep them for RM API / UVM clients (README Quick Start).
+        # It also has nvidia_rs claim major 195 and present /sys/module/nvidia
+        runtime_engines = true;
+        # /sys/module/nvidia_uvm too: CUDA checks its initstate before it opens /dev/nvidia-uvm, and
+        # its fallback, the setuid nvidia-modprobe, is not on NixOS (install.sh's standalone default, #967)
+        uvm_sysfs_compat = true;
+        gsp_abi = nv.gspAbi;
+        # the GSP-RM boot path on Turing..Blackwell: ga10x*.rs (580.178.04 only) or gsp_bringup's
+        ga10x_gsp = nv.ga10xGsp;
+        driver_version = nv.driverVersion;
+      }
+      # a new node then gives no one access the udev rule below does not, before the rule applies
+      // lib.mapAttrs' (_: name: lib.nameValuePair name (lib.mkDefault (cUInt name))) deviceFileParams;
 
     boot = {
       # nvidia_rs has no PCI aliases, so nothing would load it on its own

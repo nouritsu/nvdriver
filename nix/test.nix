@@ -55,19 +55,19 @@
     bash ${../tools/bind_dev_nodes.sh} --list-bound || echo "list-bound failed"
   '';
 
-  # The messages of the assertions that fail on a host built from node with the module extra.
-  failedAssertions = extra:
-    map (a: a.message) (pkgs.lib.filter (a: !a.assertion)
-      (pkgs.nixos {
-        imports = [(node true {} extra)];
-        fileSystems."/" = {
-          device = "/dev/null";
-          fsType = "ext4";
-        };
-        boot.loader.grub.enable = false;
-      })
-      .config
-      .assertions);
+  # The config of a host built from node with the module extra.
+  hostConfig = extra:
+    (pkgs.nixos {
+      imports = [(node true {} extra)];
+      fileSystems."/" = {
+        device = "/dev/null";
+        fsType = "ext4";
+      };
+      boot.loader.grub.enable = false;
+    })
+    .config;
+  # The messages of the assertions that fail on that host.
+  failedAssertions = extra: map (a: a.message) (pkgs.lib.filter (a: !a.assertion) (hostConfig extra).assertions);
   deviceFileParams = {
     hardware.nvidia.moduleParams.nvidia.NVreg_DeviceFileGID = 26;
     # a line continued with a backslash is one line to modprobe, which joins a name split there; the
@@ -79,6 +79,15 @@
   quotedDeviceFileParam = {
     boot.extraModprobeConfig = "options nvidia NVreg_RegistryDwords=\"Foo=1; NVreg_DeviceFileMode=0600\"";
   };
+  # nixpkgs writes a value as it is, and the kernel drops one pair of double quotes around it
+  quotedDeviceFileValue = hostConfig {
+    hardware.nvidia.moduleParams.nvidia = {
+      NVreg_DeviceFileGID = "\"26\"";
+      NVreg_DeviceFileMode = "\"0660\"";
+    };
+  };
+  # a value with any other quote is not one the stock module can read
+  strayQuote = mode: !(builtins.tryEval (hostConfig {hardware.nvidia.moduleParams.nvidia.NVreg_DeviceFileMode = mode;}).services.udev.extraRules).success;
 
   # Holds the script's lock until /run/nvdriver-release exists, for at most 60 seconds.
   holdLockUntilReleased = pkgs.writeShellScript "nvdriver-hold-lock-until-released" ''
@@ -108,6 +117,10 @@ in
       assert failedAssertions {} == [];
       assert pkgs.lib.any (pkgs.lib.hasInfix "Set NVreg_DeviceFileMode=0660 NVreg_DeviceFileUID=1 there") (failedAssertions deviceFileParams);
       assert failedAssertions quotedDeviceFileParam == [];
+      assert pkgs.lib.filter (a: !a.assertion) quotedDeviceFileValue.assertions == [];
+      assert pkgs.lib.hasInfix "GROUP=\"26\", MODE=\"0660\"" quotedDeviceFileValue.services.udev.extraRules;
+      assert pkgs.lib.hasInfix "NVreg_DeviceFileGID=26 NVreg_DeviceFileMode=432" quotedDeviceFileValue.boot.extraModprobeConfig;
+      assert pkgs.lib.all strayQuote ["\"0660" "0660\"" "0\"66\"0" "\"\"0660\"\""];
       assert pkgs.lib.any (pkgs.lib.hasInfix "which modprobe and the kernel cannot pass on") (failedAssertions {
         hardware.nvdriver.moduleParams.registry_dwords = "a\"b";
       });
@@ -213,10 +226,14 @@ in
       with subtest("the stock device-file parameters set the nodes' permissions, stock paths included"):
           for path in ["/dev/nvidia-rs-rmapi-ctl", "/dev/nvidiactl", "/dev/nvidia-rs-uvm", "/dev/nvidia-uvm"]:
               machine.succeed(f"test \"$({mode_and_group(path)})\" = '660 26'")
+          # nvidia_rs gets them too, for the mode it makes its nodes with
+          for param, value in [("UID", "0"), ("GID", "26"), ("Mode", "432")]:
+              machine.succeed(f"grep -x {value} /sys/module/nvidia_rs/parameters/NVreg_DeviceFile{param}")
           # with NVreg_ModifyDeviceFiles=0 they are not applied, and the nodes keep the stock default
           wait_for_binds(stable, "active")
           for path in ["/dev/nvidia-rs-rmapi-ctl", "/dev/nvidiactl"]:
               stable.succeed(f"test \"$({mode_and_group(path)})\" = '666 0'")
+          stable.succeed("grep -x 438 /sys/module/nvidia_rs/parameters/NVreg_DeviceFileMode")
 
       with subtest("a bind leaves someone else's mount on a stock path, and fails"):
           # /dev/nvidiactl is a major-195 node of the script's own

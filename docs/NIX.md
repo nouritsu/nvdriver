@@ -353,14 +353,19 @@ one boot.
 nvidia_rs creates its nodes `0666 root:root`, the stock driver's defaults. The stock driver takes
 other permissions from its `NVreg_DeviceFileUID`, `NVreg_DeviceFileGID` and
 `NVreg_DeviceFileMode` parameters, which `nvidia-modprobe` applies to the nodes it creates.
-nvidia_rs does not read them, so the module turns them into a udev rule for the `nvidia-rs-*`
-nodes, the `/dev/nvidia-modeset` node `nvidia_rs_modeset` registers, and the `/dev/nvidiactl` and
-`/dev/nvidiaN` nodes nvidia_rs registers itself with `compat_chardev_major=1`. It reads each
-value as the stock driver does: after an optional `+`, `0x...` hexadecimal, a leading `0` octal,
-anything else decimal. Evaluation fails on any other value, and on one that does not fit in 32
-bits. With `NVreg_ModifyDeviceFiles = 0`, `nvidia-modprobe` applies none of the three and leaves
-the device files as they are, so the module writes no rule: the nodes keep `0666 root:root`, or
-what the host's own rules set. The stock paths are bound and made as usual.
+The module passes the ones set in `hardware.nvidia.moduleParams.nvidia` on to nvidia_rs, which
+creates its nodes with that mode, or `0600` while an owner or group other than root is set, but
+sets no owner or group itself. The module therefore also turns them into a udev rule for the
+`nvidia-rs-*` nodes, the `/dev/nvidia-modeset` node `nvidia_rs_modeset` registers, and the
+`/dev/nvidiactl` and `/dev/nvidiaN` nodes nvidia_rs registers itself with
+`compat_chardev_major=1`, so that before the rule applies, a node gives no one access the rule
+would not give. It reads each value as the stock driver does: one pair of double quotes around it
+dropped (nixpkgs writes the value as it is), then after an optional `+`, `0x...` hexadecimal, a
+leading `0` octal, anything else decimal. Evaluation fails on any other value, and on one that
+does not fit in 32 bits. With `NVreg_ModifyDeviceFiles = 0`, `nvidia-modprobe` applies none of the
+three and leaves the device files as they are, so the module passes none of them on and writes no
+rule: the nodes keep `0666 root:root`, or what the host's own rules set. The stock paths are bound
+and made as usual.
 
 ```nix
 hardware.nvidia.moduleParams.nvidia = {
@@ -539,7 +544,7 @@ NIXPKGS_ALLOW_UNFREE=1 nix shell --impure nixpkgs#cudaPackages.saxpy -c timeout 
 | `nixosModules.default` (`nvdriver`) | the wiring above |
 | `packages.x86_64-linux.nvdriver-modules` (`default`) | the kernel modules for this flake's nixpkgs `linuxPackages`; a build check, not what a host loads |
 | `packages.x86_64-linux.nvdriver-modules-latest` | the same for `linuxPackages_latest` |
-| `checks.x86_64-linux.*` | both module builds, and `nixos-module`: a NixOS VM test (no GPU) that `nvidia_rs` loads through the stock names with its parameters; that the stock paths, capability nodes and `/sys/module` names are in place, with the stock device-file permissions (none with `NVreg_ModifyDeviceFiles=0`); that they go when `nvidia_rs` is unloaded and come back when it is loaded; that binding and unbinding leave other mounts on the stock paths alone, also one under which a bind of the node was propagated; that the bind units and the CDI refresh unit have no start limit, and that an unbind and then a bind each start the refresh unit and not the generator (both fail to write a spec without a GPU, so the spec itself is not checked); and that the GSP firmware (also with `gsp.enable` off) and the pre-GSP firmware packs are installed. Without KVM it runs under TCG and takes a few minutes. |
+| `checks.x86_64-linux.*` | both module builds, and `nixos-module`: a NixOS VM test (no GPU) that `nvidia_rs` loads through the stock names with its parameters; that the stock paths, capability nodes and `/sys/module` names are in place, with the stock device-file permissions, which nvidia_rs gets as parameters too (none with `NVreg_ModifyDeviceFiles=0`); that they go when `nvidia_rs` is unloaded and come back when it is loaded; that binding and unbinding leave other mounts on the stock paths alone, also one under which a bind of the node was propagated; that the bind units and the CDI refresh unit have no start limit, and that an unbind and then a bind each start the refresh unit and not the generator (both fail to write a spec without a GPU, so the spec itself is not checked); and that the GSP firmware (also with `gsp.enable` off) and the pre-GSP firmware packs are installed. Without KVM it runs under TCG and takes a few minutes. |
 | `devShells.x86_64-linux.default` | the pinned toolchain from `rust-toolchain.toml`, Python, kmod, elfutils, pahole |
 
 The kernel build reads the toolchain pin from `rust-toolchain.toml` (through
