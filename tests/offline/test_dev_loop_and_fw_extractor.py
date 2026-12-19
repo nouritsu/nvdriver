@@ -37,9 +37,10 @@ def paths_under(source, root, names, files=()):
     return re.sub(pattern, lambda m: f"{root}{m.group(1)}", source)
 
 
-def bind_dev_nodes_under(root):
+def sandboxed_bind_script(root):
     """tools/bind_dev_nodes.sh with its /dev, /sys, /proc and /run paths and the /.dockerenv marker under
-    root."""
+    root, so --bind sees the fixture's container markers rather than those of the host running the
+    tests."""
     return paths_under((REPO / "tools/bind_dev_nodes.sh").read_text(), root, ("dev", "sys", "proc", "run"),
                        (".dockerenv",))
 
@@ -160,11 +161,14 @@ class TestDevLoopScripts(unittest.TestCase):
             (root / "driver.ko").touch()
             (tools / "dev_health.sh").write_text(
                 'printf "health:%s\\n" "$1" >> "$TEST_ROOT/services.log"\n'
-                'if [ "$1" = pre ] && [ -e "$TEST_ROOT/inserted" ]; then\n'
-                '  module="$TEST_ROOT/sys/module/nvidia_rs"\n'
-                '  if [ "$TEST_RESTORE_STATE" = missing ]; then rm -r "$module";\n'
-                '  else printf "%s\\n" "$TEST_RESTORE_STATE" > "$module/initstate"; fi\n'
-                '  exit "$TEST_RESTORE_HEALTH_STATUS"\n'
+                'if [ "$1" = pre ]; then\n'
+                '  if [ -e "$TEST_ROOT/pre_seen" ]; then\n'
+                '    module="$TEST_ROOT/sys/module/nvidia_rs"\n'
+                '    if [ "$TEST_RESTORE_STATE" = missing ]; then rm -r "$module";\n'
+                '    elif [ -d "$module" ]; then printf "%s\\n" "$TEST_RESTORE_STATE" > "$module/initstate"; fi\n'
+                '    exit "$TEST_RESTORE_HEALTH_STATUS"\n'
+                '  fi\n'
+                '  touch "$TEST_ROOT/pre_seen"\n'
                 'fi\n'
                 '[ "$1" != post ] || exit "$TEST_HEALTH_STATUS"\n')
             bind_units_gate_into(root)
@@ -542,6 +546,20 @@ class TestDevLoopScripts(unittest.TestCase):
                             self.assertNotIn(action, output)
                         else:
                             self.assertIn(action, output)
+                    if status == 1:
+                        self.assertEqual(calls.count("health:pre"), 2, calls)
+                        self.assertEqual(calls.count("timeout:--kill-after=5s 30s"), 2, calls)
+
+    def test_display_rmmod_failure_refuses_persistence_restore_when_unhealthy_or_non_live(self):
+        for module in ("nvidia_rs_modeset", "nvidia_rs_drm"):
+            for options in ({"restore_health_status": 1}, {"restore_state": "going"},
+                            {"restore_state": "missing"}):
+                with self.subTest(module=module, options=options):
+                    proc, calls = self.exercise_reload("nvidia-modeset", persisted=True,
+                                                       display_failure=(module, 1), **options)
+                    self.assertEqual(proc.returncode, 1, proc.stderr)
+                    self.assertIn("bash tools/bind_dev_nodes.sh --bind --only", proc.stdout)
+                    self.assertNotIn("service:start nvidia-persistenced", calls)
 
     def test_reload_restores_only_saved_mounts_including_gpu_only(self):
         for aliases in ("", "nvidia12", "nvidia-uvm nvidia12 nvidia-modeset"):
@@ -774,7 +792,7 @@ class TestBindDevNodesArguments(unittest.TestCase):
                 (modules / "nvidia_uvm").symlink_to(uvm_entry)
             # Redirect fixed device paths and trap commands so regressions cannot
             # touch host devices. The stub makes an accidental --unbind observable.
-            source = bind_dev_nodes_under(root)
+            source = sandboxed_bind_script(root)
             script = root / "bind_dev_nodes.sh"
             script.write_text(source)
             for name in ("nvidiactl", *node_names):
@@ -998,7 +1016,7 @@ class TestBindDevNodesArguments(unittest.TestCase):
                 + "".join(f"{mount_id} 22 0:5 /{sources[dst]} {root}/dev/{dst} rw,nosuid shared:2 - devtmpfs udev rw\n"
                           for mount_id, dst in enumerate(bound, 50)))
             # regular files stand in for the nodes
-            source = bind_dev_nodes_under(root).replace(" -c ", " -f ")
+            source = sandboxed_bind_script(root).replace(" -c ", " -f ")
             script = root / "bind_dev_nodes.sh"
             script.write_text(source)
             log = root / "commands.log"
@@ -1638,7 +1656,7 @@ class TestSelectedDeviceAliases(unittest.TestCase):
                 left, dev = (root / "dev/.nvdriver.Left01").stat(), (root / "dev").stat()
                 (root / "run/nvdriver/staging").write_text(
                     f"{root}/dev/.nvdriver.Left01 {left.st_dev}:{left.st_ino} {dev.st_dev}:{dev.st_ino}\n")
-            source = bind_dev_nodes_under(root)
+            source = sandboxed_bind_script(root)
             # Regular files stand in for devices; actual inode comparisons remain unchanged.
             source = source.replace(" -c ", " -f ")
             script = root / "bind.sh"
