@@ -409,10 +409,11 @@ staging_name() {
 }
 
 # Removes the staging directory $1, of the identity $2 in the parent of the identity $3, and what is in
-# it, if it is still that one: a directory, not a symlink, with nothing mounted on it. While the parent
-# is another one, a mount over it hides what is at the path, and a later run tries again. Anything else at the path is left alone, and
-# so is a directory in it, which only root can have put there; the script says so. Fails with 2 when
-# a later run can try again (a node in it included), else with 1 when what stays is the script's no longer.
+# it, if it is still that one: a directory, not a symlink, with nothing mounted on it or on a node in
+# it. While the parent is another one, a mount over it hides what is at the path, and a later run
+# tries again. Anything else at the path is left alone, and so is a directory in it, which only root
+# can have put there; the script says so. Fails with 2 when a later run can try again (a node in it
+# included), else with 1 when what stays is the script's no longer.
 remove_staging() {
     local dir="$1"
     local id="$2"
@@ -446,6 +447,17 @@ remove_staging() {
             echo "leaving $dir: it holds the directory $left, which the script did not make" >&2
             foreign=1
         elif [ -e "$left" ] || [ -L "$left" ]; then
+            # a mount on the node shows the mounted file's identity, which can be another node's
+            # record; the node and its record stay until nothing is mounted on it
+            if ! read_stack "$left" "$left"; then
+                kept=1
+                continue
+            fi
+            if [ -n "$STACK" ]; then
+                echo "leaving $left for now: something is mounted on it" >&2
+                kept=1
+                continue
+            fi
             # a node a run cut short left here never had its path: its record goes first, so that
             # the line stays for a later run while either cannot be removed
             made=

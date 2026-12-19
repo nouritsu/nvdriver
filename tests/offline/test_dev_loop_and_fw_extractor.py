@@ -1494,6 +1494,24 @@ class TestBindDevNodesArguments(unittest.TestCase):
         self.assertIn(f"run/nvdriver/major/{self.left_record}", self.after)
         self.assertEqual(self.after["run/nvdriver/staging"][1],
                          f"{root}/{self.LEFT} {self.left_identity} {self.left_parent}\n")
+        # A mount on a node in it shows the mounted file's identity, which can be another node's
+        # record: while a node has a mount on it, or its mounts cannot be told, the node, its record
+        # and the line all stay.
+        for covered, message in (((f"{self.LEFT[4:]}/nvidiactl",), "leaving {left}/nvidiactl for now: something is mounted on it"),
+                                 ((f"{self.LEFT[4:]}/nvidiactl",) * 2, "cannot tell which mount at {left}/nvidiactl is visible")):
+            with self.subTest(covered=len(covered)):
+                proc, lines, root = self.bind_with_major_nodes(existing=True, left=("nvidiactl",), left_record=True,
+                                                               covered=covered)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                left = f"{root}/{self.LEFT}"
+                self.assertIn(message.format(left=left), proc.stderr)
+                self.assertFalse(any(line.startswith((f"rmdir {left}", f"rm -f {left}/",
+                                                      f"rm -f {root}/run/nvdriver/major/{self.left_record}"))
+                                     for line in lines), lines)
+                self.assertEqual(self.after[f"{self.LEFT}/nvidiactl"][1], "node")
+                self.assertIn(f"run/nvdriver/major/{self.left_record}", self.after)
+                self.assertEqual(self.after["run/nvdriver/staging"][1],
+                                 f"{left} {self.left_identity} {self.left_parent}\n")
         # One with something mounted on it, or whose mounts cannot be told, stays with its node, and
         # stays in the record for a later run to try again, whether or not the run makes a node.
         # A mount shows another directory's identity, so the mounts count first.
