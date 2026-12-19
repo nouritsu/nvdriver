@@ -34,7 +34,8 @@
     else kernelPackages.nvidiaPackages.${userspace}
       or (throw "nvdriver: kernelPackages.nvidiaPackages has no \"${userspace}\"");
 
-  # GSP-RM wire ABI of each userspace nvidia_rs can serve (src/nvidia/src/gpu/gsp_image.rs)
+  # GSP-RM wire ABI of each userspace the flake pairs nvidia_rs with (src/nvidia/src/gpu/gsp_image.rs
+  # also has 580.196.07 and 620.85.02, not tried through the flake)
   gspAbis = {
     "580.178.04" = 580;
     "620.70.06" = 620;

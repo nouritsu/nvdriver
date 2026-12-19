@@ -486,9 +486,10 @@ inputs.nvdriver.lib.nvidiaPackage config.boot.kernelPackages {
 }
 ```
 
-`userspace` is the NVIDIA driver nvidia_rs is paired with. nvidia_rs implements three releases:
-580.178.04, 620.70.06 and 620.73.04. Evaluation fails with a message for anything else. It
-accepts:
+`userspace` is the NVIDIA driver nvidia_rs is paired with. The flake pairs it with three of the
+releases nvidia_rs implements: 580.178.04, 620.70.06 and 620.73.04. nvidia_rs also knows 580.196.07
+and 620.85.02 (`src/nvidia/src/gpu/gsp_image.rs`), which have not been tried through the flake.
+Evaluation fails with a message for anything else. It accepts:
 
 - `"580.178.04"`, the release nvdriver was reverse-engineered against. nixpkgs does not carry
   it, so the flake builds it with `nvidiaPackages.mkDriver` (`nix/nvidia-580.nix`). Nothing
